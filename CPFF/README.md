@@ -101,8 +101,11 @@ survives it.
 
 **3. Classification on CIFAR-100.** The same code on a library of 20 axes: the seven head densities of the MDCP
 backbone, five classification scores computed on their mean (APS, RAPS, SAPS, RANK and entropy-reweighted APS), and
-kNN-Blend applied to each head and to the mean. In the paper (alpha = 0.1) the mean set size is 15.99 for kNN-Blend
-alone, 25.15 for the seven head axes through the cells, and 14.15 for the 20-axis fusion, the smallest of the table.
+kNN-Blend applied to each head and to the mean. This example follows the paper's experiment pipeline step by step
+(its splitting protocol, quantile rules and random seeds) and prints the paper's table next to its own: every row that
+involves no nearest-neighbour search reproduces the paper's values exactly, split by split, and the kNN-based rows agree
+to a few tenths of a class. In the paper (alpha = 0.1) the mean set size is 15.99 for kNN-Blend alone, 25.15 for the
+seven head axes through the cells, and 14.15 for the 20-axis fusion, the smallest of the table.
 
 ## Notes on the implementation
 
@@ -115,9 +118,13 @@ alone, 25.15 for the seven head axes through the cells, and 14.15 for the 20-axi
   calibration score on the bin grid rather than by interpolation at the true `y`. The notebook calibrates every method,
   the anchor included, by interpolation, which gives 1.038 instead of 1.056 on `parkinsons`; the improvements relative to
   the anchor are correspondingly about 1.5 points smaller than in the paper's table.
-- **Classification.** The paper's CIFAR-100 numbers come from the full experiment pipeline, whose randomized scores,
-  temperature search and quantile rule differ in small details from this standalone implementation. The notebook's set
-  sizes agree with the paper's table to within about one class and rank the methods the same way.
+- **Classification.** The CIFAR-100 example mirrors the paper's pipeline: the MDCP code's `higher` quantile for the
+  single-score rows, the pipeline's interpolated quantile for the fused scores, its random streams (one stream seeded
+  55 for the splits, `9700 + rep` for the single-score randomization, a seed per repetition and axis position inside
+  the stacks), and its per-axis rescaling. The only source of difference is the breaking of exact ties among
+  neighbour distances in the standardized softmax space, which the pipeline's float32 brute-force search and the exact
+  float64 tree used here resolve differently; a rerun of the pipeline itself moves the kNN-based rows by a similar
+  amount. The paper's row "CPFF fusion, 20 axes" is the unprojected fusion; the notebook also reports the projected one.
 - **Neighbors.** kNN-Blend uses an exact nearest-neighbor search in the standardized feature space; the query point is
   excluded from its own neighborhood on `D_build`, where it would otherwise leak its label.
 - **Scaling of heterogeneous axes.** Score axes (APS and the like) do not live on the scale of a density. Before the

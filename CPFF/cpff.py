@@ -74,20 +74,23 @@ def rank_scores(p):
 
 def entropy_reweight(p, temperature):
     """Entropy-reweighted softmax(log p / (H(p) * temperature)) used by ER-APS (Luo and Zhou, 2024)."""
-    p = np.clip(p, 1e-12, None)
+    p = np.clip(np.asarray(p, np.float64), 1e-12, None)
     z = np.log(p) / np.maximum(-(p * np.log(p)).sum(1, keepdims=True) * temperature, 1e-6)
     z = np.exp(z - z.max(1, keepdims=True))
     return z / z.sum(1, keepdims=True)
 
 
-def fit_eraps_temperature(p_fit, y_fit, p_val, y_val, alpha, seed, grid=(0.1, 0.2, 0.5, 1.0, 1.5, 2.0, 3.0, 5.0)):
+def fit_eraps_temperature(p_fit, y_fit, p_val, y_val, alpha, seed, grid=(0.1, 0.2, 0.5, 1.0, 1.5, 2.0, 3.0, 5.0),
+                          quantile=None):
     """ER-APS temperature (fit on a split of D_build): the smallest validation set size among the temperatures whose
-    validation coverage is within 0.02 of the target. The same random draw is used for every temperature."""
+    validation coverage is within 0.02 of the target. The same random draw is used for every temperature; `quantile`
+    (scores, alpha) -> threshold defaults to `conformal_quantile`."""
+    quantile = quantile or conformal_quantile
     candidates = []
     for t in grid:
         rng = np.random.RandomState(seed)
         s_fit, s_val = aps_scores(entropy_reweight(p_fit, t), rng), aps_scores(entropy_reweight(p_val, t), rng)
-        sets = s_val <= conformal_quantile(s_fit[np.arange(len(y_fit)), y_fit], alpha)
+        sets = s_val <= quantile(s_fit[np.arange(len(y_fit)), y_fit], alpha)
         coverage = sets[np.arange(len(y_val)), y_val].mean()
         candidates.append((coverage >= 1 - alpha - 0.02, sets.sum(1).mean(), t))
     return min([c for c in candidates if c[0]] or candidates, key=lambda c: c[1])[2]
