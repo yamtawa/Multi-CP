@@ -54,8 +54,8 @@ versions in [`MDCP/requirements.txt`](MDCP/requirements.txt).
 
 Each notebook loads its data through relative paths and must therefore be started from its own folder.
 
-**CPFF.** The notebook reproduces four results of the paper and prints every reproduced value next to the value reported
-in the paper. It runs in about five minutes on a laptop CPU.
+**CPFF.** The notebook reproduces four experiments of the paper on the stored model outputs and presents their results
+as charts. It runs in about five minutes on a laptop CPU.
 
 ```bash
 cd CPFF

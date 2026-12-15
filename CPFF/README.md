@@ -51,15 +51,13 @@ jupyter notebook demo.ipynb
 Alternatively, `jupyter nbconvert --to notebook --execute --inplace demo.ipynb` executes all cells and saves the results
 into the notebook. A complete run takes about five minutes on a laptop CPU.
 
-Each example prints a table in which every reproduced value appears next to the value reported in the paper, together
-with a column that indicates whether the two agree. All values agree at the precision printed in the paper. The examples
-use the paper's data splits and random seeds, so the agreement holds for every repetition and not only for the averages.
+Each example uses the data splits and random seeds of the paper and presents its results as bar charts.
 
-| Section | Result of the paper | Content |
+| Section | Experiment in the paper | Content |
 |---|---|---|
 | 1. Regression on `parkinsons` | Table 1, MLP-3 | Mean interval length over ten repetitions at α = 0.1: R2CCP 1.038, kNN-Blend 0.926, LLLA 1.040, MDCP 1.029, FLAGSHIP without denoising 0.920 and FLAGSHIP 0.914, all with valid coverage. A single test sample is then traced through its five axes, its fused score and its prediction interval. |
 | 2. Pure-noise axes | Figure 2a | Up to 50 axes that carry no information about the response are appended to the five FLAGSHIP axes. Without denoising, the mean interval length grows with every added axis and increases by 150.6% with 50 axes. With denoising it remains within 1.4% of the original length up to 20 added axes and increases by 9.8% with 50. |
-| 3. A 41-axis library | Figure 2b | Nested sub-libraries of 5, 14, 23, 32 and 41 axes, from FLAGSHIP to an uncurated library of 41 methods. Without denoising, the additional axes lengthen the intervals by up to 16%. Denoising shortens the intervals of the 23-axis and 41-axis libraries by 3.7% and 4.9%. The section also plots the eigenvalue spectrum of the projection and the contribution of each original axis to the retained directions. |
+| 3. A 41-axis library | Figure 2b | Nested sub-libraries of 5, 23 and 41 axes, from FLAGSHIP to an uncurated library of 41 methods. Without denoising, the additional axes lengthen the intervals by up to 16%. Denoising shortens the intervals of the 23-axis and 41-axis libraries by 3.7% and 4.9%. The section also plots the eigenvalue spectrum of the projection and the contribution of each original axis to the retained directions. |
 | 4. Classification on CIFAR-100 | Table 16, Appendix J | The same module applied to a library of 20 axes computed from a seven-head ResNet-50. The fused score yields the smallest prediction sets at both levels, with mean set sizes of 14.93 at α = 0.1 and 2.71 at α = 0.2. At α = 0.2 this is 17.6% smaller than the best single-axis method. |
 
 ## Using CPFF on your own data
