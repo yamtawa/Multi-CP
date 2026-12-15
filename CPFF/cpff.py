@@ -8,12 +8,15 @@ so an axis stack has shape (d, n_samples, n_candidates). Everything below is fit
      the number of retained directions d' is the number of generalized eigenvalues above a threshold tau;
   2. the projected space is segmented into cells centered at the true-label points of D_build, and each cell is scored by
      D_i = 1 + F_i / T_i, its ratio of false-label to true-label points;
-  3. D, read along the candidates of a sample, is a one-dimensional score that is calibrated on D_re-cal with ordinary
-     split conformal prediction.
+  3. the fused score of a candidate is the mean D of its K nearest cells; read along the candidates of a sample it is a
+     one-dimensional score that is calibrated on D_re-cal with ordinary split conformal prediction.
+The defaults are the paper's FLAGSHIP configuration: tau = 1.5 and K = 2. The variant without denoising is no projection
+and K = 1 (the nearest cell).
 """
 import numpy as np
 from scipy.linalg import eigh
 from scipy.spatial import KDTree
+from scipy.special import log_softmax, softmax
 
 
 # ---------------------------------------------------------------------------------------------- candidates and labels
@@ -80,20 +83,37 @@ def entropy_reweight(p, temperature):
     return z / z.sum(1, keepdims=True)
 
 
-def fit_eraps_temperature(p_fit, y_fit, p_val, y_val, alpha, seed, grid=(0.1, 0.2, 0.5, 1.0, 1.5, 2.0, 3.0, 5.0),
-                          quantile=None):
-    """ER-APS temperature (fit on a split of D_build): the smallest validation set size among the temperatures whose
-    validation coverage is within 0.02 of the target. The same random draw is used for every temperature; `quantile`
-    (scores, alpha) -> threshold defaults to `conformal_quantile`."""
+def temperature_scale(p, temperature):
+    """Temperature reshape p^(1 / T), renormalized, used by TS-RAPS."""
+    z = np.clip(p, 1e-12, None) ** (1.0 / temperature)
+    return z / (z.sum(-1, keepdims=True) + 1e-12)
+
+
+def fit_temperature(scores, p_fit, y_fit, p_val, y_val, alpha, seed, grid=(0.1, 0.2, 0.5, 1.0, 1.5, 2.0, 3.0, 5.0),
+                    quantile=None):
+    """Temperature of a tuned score (ER-APS, TS-RAPS), fit on a split of D_build: `scores(p, t, rng)` gives the scores at
+    temperature t; the chosen t has the smallest validation set size among those whose validation coverage is within
+    0.02 of the target. The same random draw is used for every temperature; `quantile` (scores, alpha) -> threshold
+    defaults to `conformal_quantile`."""
     quantile = quantile or conformal_quantile
     candidates = []
     for t in grid:
         rng = np.random.RandomState(seed)
-        s_fit, s_val = aps_scores(entropy_reweight(p_fit, t), rng), aps_scores(entropy_reweight(p_val, t), rng)
+        s_fit, s_val = scores(p_fit, t, rng), scores(p_val, t, rng)
         sets = s_val <= quantile(s_fit[np.arange(len(y_fit)), y_fit], alpha)
         coverage = sets[np.arange(len(y_val)), y_val].mean()
         candidates.append((coverage >= 1 - alpha - 0.02, sets.sum(1).mean(), t))
     return min([c for c in candidates if c[0]] or candidates, key=lambda c: c[1])[2]
+
+
+def eraps_scores(p, temperature, rng):
+    """ER-APS: APS on the entropy-reweighted softmax (`entropy_reweight`)."""
+    return aps_scores(entropy_reweight(p, temperature), rng)
+
+
+def tsraps_scores(p, temperature, rng):
+    """TS-RAPS: RAPS on the temperature-scaled softmax."""
+    return raps_scores(temperature_scale(p, temperature), rng)
 
 
 # --------------------------------------------------------------------------------------- feature-based axes (D_build fit)
@@ -119,24 +139,36 @@ class KNNDensity:
         return np.where(total > 0, votes / (total + 1e-12), votes)
 
 
-class LastLayerLaplace:
-    """Last-layer Laplace (diagonal GGN per candidate, fit on D_build): turns a density p into the MacKay-probit predictive
-    softmax(log p / sqrt(1 + pi / 8 * phi^T H_c^-1 phi)), which flattens the candidates with high leverage variance."""
+class KronLLLA:
+    """Last-layer Laplace approximation (Kristiadi et al., 2020) with the defaults of Laplace Redux (Daxberger et al.,
+    2021): a Kronecker-factored GGN of the softmax likelihood over the last layer [W, b], an isotropic prior precision
+    chosen by the Laplace marginal likelihood on a log grid 1e-6 .. 1e6, and the probit predictive
+    softmax(z / sqrt(1 + pi / 8 * var(z))) on the logits z.
+    Fit on (features, logits, labels) of the fitting set with the trained head W (n_candidates, n_features) and b;
+    `lam` is the fitted prior precision."""
 
-    def __init__(self, features, density, prior=0.1):
-        d = features.shape[1]
-        self.H_inv = np.empty((density.shape[1], d, d))
-        for c in range(density.shape[1]):
-            w = density[:, c] * (1.0 - density[:, c])
-            H = (features * w[:, None]).T @ features
-            H += (prior * np.trace(H) / d + 1e-6) * np.eye(d)
-            self.H_inv[c] = np.linalg.inv(H)
+    def __init__(self, features, logits, labels, W, b):
+        A_ = np.hstack([features, np.ones((len(features), 1))])
+        p = softmax(logits, 1)
+        A = A_.T @ A_                                                         # input factor
+        G = (np.einsum("nc,cd->cd", p, np.eye(p.shape[1])) - np.einsum("nc,nd->cd", p, p)) / len(p)   # output factor
+        self.alpha, self.U = np.linalg.eigh(A)
+        self.gamma, self.V = np.linalg.eigh(G)
+        self.alpha, self.gamma = np.clip(self.alpha, 0, None), np.clip(self.gamma, 0, None)
+        theta2, n_params = float((W ** 2).sum() + (b ** 2).sum()), W.size + b.size
+        log_lik = float(log_softmax(logits, 1)[np.arange(len(labels)), labels].sum())
+        eig = np.outer(self.gamma, self.alpha)                                # eigenvalues of the Kronecker GGN
+        grid = np.logspace(-6, 6, 241)
+        evidence = [log_lik - 0.5 * np.log(eig + lam).sum() + 0.5 * n_params * np.log(lam) - 0.5 * lam * theta2
+                    for lam in grid]
+        self.lam = float(grid[int(np.argmax(evidence))])
+        self.inv = 1.0 / (eig + self.lam)
 
-    def __call__(self, density, features):
-        v = np.stack([(features @ H_inv * features).sum(1) for H_inv in self.H_inv], 1)
-        z = np.log(np.clip(density, 1e-12, None)) / np.sqrt(1.0 + np.pi / 8.0 * np.clip(v, 0.0, None))
-        z = np.exp(z - z.max(1, keepdims=True))
-        return z / (z.sum(1, keepdims=True) + 1e-12)
+    def __call__(self, features, logits):
+        """Probit predictive density (n, n_candidates)."""
+        B = (np.hstack([features, np.ones((len(features), 1))]) @ self.U) ** 2
+        var = (B @ self.inv.T) @ (self.V ** 2).T                              # variance of every logit
+        return softmax(logits / np.sqrt(1 + np.pi / 8 * var), 1)
 
 
 def axis_scales(S, density_axes):
@@ -145,12 +177,23 @@ def axis_scales(S, density_axes):
     return np.where(std > 1e-9, S[density_axes].std() / std, 0.0)
 
 
+def type_scales(S, kinds):
+    """Per-type factors (fit on D_build): density axes (kind "") keep 1, and all axes of the same score kind share one
+    factor that gives them the pooled standard deviation of the density axes."""
+    kinds = np.asarray(kinds)
+    density_std, scales = float(S[kinds == ""].std()), np.ones(len(S))
+    for kind in {k for k in kinds if k}:
+        std = float(S[kinds == kind].std())
+        scales[kinds == kind] = density_std / std if std > 1e-9 else 0.0
+    return scales
+
+
 # ------------------------------------------------------------------------------------------------------ the fused score
-def fisher_projection(S, labels, tau=1.0):
+def fisher_projection(S, labels, tau=1.5, n_keep=None):
     """Fisher-SNR projection of a D_build axis stack S (d, n, C) at its true labels: returns W (d', d), an orthonormal
     basis of the top-d' generalized eigenvectors of (M, S_w), and the generalized eigenvalues in decreasing order.
     M is the second moment of the true-minus-mean-rest contrasts, S_w the pooled within-class scatter of true and rest
-    points, and d' = #{eigenvalues > tau} (at least one)."""
+    points, and d' = #{eigenvalues > tau} (at least one), or n_keep when given."""
     true, rest = true_rest(S, labels)
     d = len(S)
     contrast = (true - rest.mean(2)).T
@@ -162,17 +205,19 @@ def fisher_projection(S, labels, tau=1.0):
     eigenvalues, G = eigh(signal, within)
     order = np.argsort(eigenvalues)[::-1]
     eigenvalues, G = eigenvalues[order], G[:, order]
-    n_keep = min(max(1, int((eigenvalues > tau).sum())), d)
+    n_keep = min(max(1, int((eigenvalues > tau).sum())), d) if n_keep is None else min(int(n_keep), d)
     return np.linalg.qr(G[:, :n_keep])[0].T, eigenvalues
 
 
 class CPFF:
-    """The fused score: optional Fisher-SNR projection, then cells scored by D_i = 1 + F_i / T_i, both fit on D_build.
-    After fit, `W` is the projection (None without denoising), `eigenvalues` the Fisher-SNR spectrum and `D` the cell
-    scores."""
+    """The fused score: optional Fisher-SNR projection, then cells scored by D_i = 1 + F_i / T_i, both fit on D_build,
+    read out as the mean D of the K = readout_k nearest cells. The defaults are the paper's FLAGSHIP denoising
+    (tau = 1.5, K = 2); the variant without denoising is CPFF(project=False, readout_k=1).
+    After fit, `W` is the projection (None without denoising), `eigenvalues` the Fisher-SNR spectrum, `centers` the
+    cell centers (d', n_cells), `counts` the D_build true points per center and `D` the cell scores."""
 
-    def __init__(self, project=True, tau=1.0):
-        self.project, self.tau = project, tau
+    def __init__(self, project=True, tau=1.5, readout_k=2, n_keep=None):
+        self.project, self.tau, self.readout_k, self.n_keep = project, tau, int(readout_k), n_keep
 
     def _transform(self, S):
         if self.W is None:
@@ -182,20 +227,56 @@ class CPFF:
 
     def fit(self, S, labels):
         """S: D_build axis stack (d, n, C); labels: true candidate index of every sample."""
-        self.W, self.eigenvalues = fisher_projection(S, labels, self.tau) if self.project else (None, None)
+        self.W, self.eigenvalues = fisher_projection(S, labels, self.tau, self.n_keep) if self.project else (None, None)
         P = self._transform(S)
         true, rest = true_rest(P, labels)
-        self.centers, true_counts = np.unique(true, axis=1, return_counts=True)  # merge duplicate centers
+        self.centers, self.counts = np.unique(true, axis=1, return_counts=True)  # merge duplicate centers
         self.tree = KDTree(self.centers.T)
-        false_counts = np.bincount(self.tree.query(rest.reshape(len(P), -1).T)[1], minlength=len(true_counts))
-        self.D = false_counts / true_counts + 1.0
+        false_counts = np.bincount(self.tree.query(rest.reshape(len(P), -1).T)[1], minlength=len(self.counts))
+        self.D = false_counts / self.counts + 1.0
         return self
 
-    def score(self, S):
-        """D of the nearest cell for every sample and candidate, shape (n, C)."""
+    def nearest(self, S, k=1):
+        """Indices of the k nearest cells of every sample and candidate, shape (n * C, k)."""
         P = self._transform(S)
         d, n, C = P.shape
-        return self.D[self.tree.query(P.reshape(d, n * C).T)[1]].reshape(n, C)
+        return self.tree.query(P.reshape(d, n * C).T, k=k)[1].reshape(n * C, k)
+
+    def score(self, S):
+        """The fused score, shape (n, C): mean D of the min(readout_k, n_cells) nearest cells."""
+        n, C = S.shape[1:]
+        return self.D[self.nearest(S, min(self.readout_k, len(self.D)))].mean(1).reshape(n, C)
+
+
+def multi_dim_cp(S_cells, labels_cells, S_recal, labels_recal, S_test, alpha):
+    """Multi-Dim CP (Tawachi and Laufer-Goldshtein, 2025) with b = 1, the released algorithm of ../MDCP/multi_dim_cp.py:
+    the cells of CPFF without projection, fit on D_cells; the cells are ranked by D and the best ones are selected, first
+    until they hold a (n + 1)(1 - alpha) share of the D_cells true points, then one more at a time until the coverage on
+    D_re-cal reaches 1 - alpha. A candidate is in the set when its nearest cell is selected and none of its coordinates
+    exceeds the largest selected center along that axis; an empty set receives the candidate closest to a selected
+    center. Returns the boolean test prediction sets (n_test, C)."""
+    model = CPFF(project=False, readout_k=1).fit(S_cells, labels_cells)
+    n_cells, order = len(model.D), np.argsort(model.D)
+    level = (n_cells + 1) * (1 - alpha) / n_cells
+    n_sel = int((model.counts[order].cumsum() <= np.ceil(level * n_cells)).sum())
+
+    def sets(S, nearest, n_sel):
+        d, n, C = S.shape
+        chosen = np.zeros(n_cells, bool)
+        chosen[order[:n_sel]] = True
+        limits = model.centers[:, chosen].max(1)
+        inside = chosen[nearest].reshape(n, C) & ~(S > limits[:, None, None]).any(0)
+        empty = ~inside.any(1)
+        if empty.any():
+            dist = KDTree(model.centers[:, chosen].T).query(S[:, empty].reshape(d, -1).T)[0]
+            inside[empty, dist.reshape(-1, C).argmin(1)] = True
+        return inside
+
+    nearest_recal, nearest_test = model.nearest(S_recal)[:, 0], model.nearest(S_test)[:, 0]
+    rows = np.arange(len(labels_recal))
+    while sets(S_recal, nearest_recal, n_sel)[rows, labels_recal].mean() < 1 - alpha and n_sel < n_cells:
+        n_sel += 1
+    return sets(S_test, nearest_test, n_sel)
 
 
 # ------------------------------------------------------------------------------------------------- split conformal step
