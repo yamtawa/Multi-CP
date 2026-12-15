@@ -1,55 +1,102 @@
 # Conformal Prediction with Multidimensional Nonconformity
 
-Official implementations of two papers that build conformal prediction sets from **several nonconformity scores at
-once**, instead of committing to a single one:
+This repository contains the official implementations of two papers on conformal prediction with several
+nonconformity scores. Rather than calibrating a single score, both methods represent the scores of every candidate label
+jointly in a multidimensional nonconformity space and derive from this space a single fused score. The fused score is
+calibrated with standard split conformal prediction, so the resulting prediction sets retain its finite-sample marginal
+coverage guarantee.
 
-| Folder | Paper | Task |
-|---|---|---|
-| [`MDCP/`](MDCP) | [Multi-Dimensional Conformal Prediction](https://openreview.net/forum?id=loDppyW7e2) (ICLR 2025) | Classification |
-| [`CPFF/`](CPFF) | A Unified Framework for Combining Conformal Prediction Methods via Multidimensional Nonconformity (AAAI 2027), [supplementary material](CPFF/supplementary_material.pdf) | Regression and classification |
+| Folder | Paper | Venue | Task |
+|---|---|---|---|
+| [`MDCP/`](MDCP) | [Multi-Dimensional Conformal Prediction](https://openreview.net/forum?id=loDppyW7e2) | ICLR 2025 | Classification |
+| [`CPFF/`](CPFF) | A Unified Framework for Combining Conformal Prediction Methods via Multidimensional Nonconformity | AAAI 2027 | Regression and classification |
 
-Each folder is self-contained: its own README, requirements, demo notebook and saved model outputs. Nothing needs to be
-retrained to run the demos.
+The supplementary material of the CPFF paper, which contains Appendices A to J referenced in the paper, is provided as
+[`CPFF/supplementary_material.pdf`](CPFF/supplementary_material.pdf).
 
-The supplementary material of the CPFF paper (technical appendices A to J, cited in the paper as "App. A" to "App. J")
-is [`CPFF/supplementary_material.pdf`](CPFF/supplementary_material.pdf).
-
-## The idea in one figure
-
-![The CP fusion framework](assets/main_figure.png)
-
-A conformal prediction method is, for every candidate label of a test point, a nonconformity score. Different methods
-disagree about which candidates look plausible, and none of them is the most efficient everywhere. **CPFF** treats each
-method as an **axis** of a shared multidimensional nonconformity space:
-
-- **(a)** every method is rendered into a score curve over a common grid of candidates (the bins of a regression target,
-  or the classes),
-- **(b)** a projection, fitted on a held-out part of the calibration data, keeps the directions along which true labels
-  separate from false candidates and filters out the rest,
-- **(c)** the projected space is partitioned into cells around the true-label points, and each cell is scored by how
-  many false candidates it attracts per true label, and
-- **(d)** reading that cell score along the candidates of a test point, averaged over the nearest cells, gives a single
-  one-dimensional score, which is calibrated with ordinary split conformal prediction.
-
-Because the fused score is a fixed function of the test point and the candidate label, the finite-sample coverage
-guarantee of split conformal prediction holds for any choice of axes. The same construction serves regression, where the
-candidates are bins of a discretized target, and classification, where they are the classes.
-
-**MDCP** is the special case in which the axes are the scores of several diverse classification heads trained on one
-backbone, with no projection. **CPFF** generalizes it to any library of conformal methods: ensemble members, local
-feature-space densities, Laplace-adjusted densities, classical classification scores, quantile regressors, or whatever
-else is at hand, in any number, with the projection deciding what to keep.
-
-## Layout
+## Repository structure
 
 ```
-MDCP/                 Multi-Dimensional Conformal Prediction (ICLR 2025): code, demo notebook, CIFAR-100 and PathMNIST outputs
-CPFF/                 CPFF: cpff.py (the method), demo.ipynb (four examples), saved regression outputs, the 41-axis library
-                      and the supplementary material (supplementary_material.pdf)
-assets/               the figure above
+Multi-CP/
+├── MDCP/                           Multi-Dimensional Conformal Prediction (ICLR 2025)
+│   ├── demo.ipynb                  demonstration on stored CIFAR-100 outputs
+│   ├── multi_dim_cp.py             the algorithm, configured by configs/multi_dim_cp_config.yaml
+│   ├── backbone/                   training code for the multi-head backbone (requires PyTorch)
+│   └── outputs/                    stored backbone outputs for CIFAR-100 and PathMNIST
+├── CPFF/                           Conformal Prediction Fusion Framework (AAAI 2027)
+│   ├── cpff.py                     the complete method in a single module
+│   ├── demo.ipynb                  four examples that reproduce results of the paper
+│   ├── outputs/                    stored model outputs used by the examples
+│   └── supplementary_material.pdf  Appendices A to J of the paper
+└── assets/                         the overview figure below
 ```
 
-## Citing
+Each folder has its own README that documents its code and demonstrations in detail.
+
+## Installation
+
+The demonstrations run on a CPU and require neither a GPU nor any training, since all model outputs they use are stored
+in the repository. They require Python 3.9 or later. Because of the stored outputs, the cloned repository occupies
+about 400 MB.
+
+```bash
+git clone https://github.com/yamtawa/Multi-CP.git
+cd Multi-CP
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r CPFF/requirements.txt jupyter pyyaml
+```
+
+This environment runs both demonstrations. Training a new MDCP backbone additionally requires PyTorch and the pinned
+versions in [`MDCP/requirements.txt`](MDCP/requirements.txt).
+
+## Running the demonstrations
+
+Each notebook loads its data through relative paths and must therefore be started from its own folder.
+
+**CPFF.** The notebook reproduces four results of the paper and prints every reproduced value next to the value reported
+in the paper. It runs in about five minutes on a laptop CPU.
+
+```bash
+cd CPFF
+jupyter notebook demo.ipynb
+```
+
+**MDCP.** The notebook applies Multi-Dimensional Conformal Prediction to the stored outputs of a seven-head ResNet-50 on
+CIFAR-100 and compares the prediction-set sizes obtained with one, two, four and seven heads.
+
+```bash
+cd MDCP
+jupyter notebook demo.ipynb
+```
+
+To execute a notebook without opening it, replace `jupyter notebook demo.ipynb` with
+`jupyter nbconvert --to notebook --execute --inplace demo.ipynb`. The results are then saved into the notebook.
+
+## Method overview
+
+![Overview of the Conformal Prediction Fusion Framework](assets/main_figure.png)
+
+Each conformal prediction method assigns a nonconformity score to every candidate label of a test point. Different
+methods capture different aspects of predictive uncertainty, and no single method is the most efficient across all
+datasets and models. CPFF combines a library of such methods in four steps.
+
+1. **Axes.** Each method is evaluated on a common grid of candidates, the bins of a discretized regression target or the
+   classes of a classification problem. Each method thereby becomes one axis of a shared nonconformity space.
+2. **Denoising.** A projection fitted on one half of the calibration data retains the directions along which the scores
+   of true labels separate from those of false candidates, and discards uninformative and redundant directions.
+3. **Cells.** The projected space is partitioned into cells centered at the true-label points of the same half. Each cell
+   is assigned a score that increases with its number of false candidates per true label.
+4. **Calibration.** The fused score of a candidate is the mean cell score of its nearest cells. It is calibrated on the
+   second half of the calibration data with standard split conformal prediction.
+
+Since the fused score is a fixed function of the input and the candidate label when it is calibrated, the coverage
+guarantee holds for every library of axes. MDCP is the special case in which the axes are the scores of several
+classification heads trained on a shared backbone and no projection is applied.
+
+## Citation
+
+If you use this code, please cite the corresponding paper.
 
 ```bibtex
 @inproceedings{tawachi2025mdcp,
